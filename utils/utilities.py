@@ -1,7 +1,6 @@
 import os
 import random
 import sys
-###
 import json
 import hashlib
 from datetime import datetime
@@ -15,6 +14,9 @@ from tqdm import tqdm
 
 from data_utils.ASVspoof2019 import Dataset_ASVspoof2019_train, Dataset_ASVspoof2019_devNeval, genSpoof_list
 from utils.sam import SAM
+
+_FP_IGNORE_TOP = {'eval_output', 'eval_all_best', 'patience'}
+_FP_IGNORE_STUDENT = {'model_path'}
 
 def str_to_bool(val):
     val = val.lower()
@@ -270,9 +272,6 @@ def GS(
             return j - 1
 
     return n_anchors - 1
-###
-_FP_IGNORE_TOP = {'eval_output', 'eval_all_best'}
-_FP_IGNORE_STUDENT = {'model_path'}
 
 def resume_payload(config, teacher_config, seed, teacher_checkpoints):
     cfg = {k: v for k, v in config.items() if k not in _FP_IGNORE_TOP}
@@ -321,9 +320,12 @@ def find_resume_run(output_dir, payload):
     return match, closest
 
 def build_train_state(epoch, current_index, students, optimizers, schedulers, cache, labels_all,
-                      ens_weight, ens_weight_hist, best_ens_weight, best, train_dl):
+                      ens_weight, ens_weight_hist, best_ens_weight, best, train_dl,
+                      no_improve=0, stopped_early=False):
     return {
         'epoch': epoch,
+        'no_improve': no_improve,
+        'stopped_early': stopped_early,
         'current_index': current_index,
         'students': [m.state_dict() for m in students],
         'optim_base': [o.base_optimizer.state_dict() if hasattr(o, 'base_optimizer') else None for o in optimizers],
@@ -357,6 +359,8 @@ def save_resume_state(run_dir, payload, state):
         'fingerprint': config_fingerprint(payload),
         'epoch': state['epoch'],
         'current_index': state['current_index'],
+        'no_improve': state.get('no_improve', 0),
+        'stopped_early': state.get('stopped_early', False),
         'best': state['best'],
         'time': datetime.now().isoformat(timespec='seconds'),
         'payload': payload
