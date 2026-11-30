@@ -174,6 +174,10 @@ def main(args: argparse.Namespace) -> None:
     n_phase = len(optim_config['student1']['alpha'])
     best_ens_weight = ens_weight
 
+    no_improve = 0
+    stopped_early = False
+    max_patience = config.get('patience')
+
     ###
     if resume_state is not None:
         restore_train_state(resume_state, students, optimizers, schedulers, cache, labels_all, train_dl)
@@ -185,13 +189,17 @@ def main(args: argparse.Namespace) -> None:
         best_dev_tdcf = resume_state['best']['dev_tdcf']
         best_eval_eer = resume_state['best']['eval_eer']
         best_eval_tdcf = resume_state['best']['eval_tdcf']
+        no_improve = resume_state.get('no_improve', 0)
+        stopped_early = resume_state.get('stopped_early', False)
+        if stopped_early:
+            start_epoch = config['num_epochs']
+            print('Previous run had stopped early. Skipping to final evaluation.')
         if current_index >= 0:
             teacher.load_state_dict(torch.load(teacher_chkps[current_index], map_location=device))
             teacher.eval()
         del resume_state
 
     # Training
-    ###
     for epoch in tqdm(range(start_epoch, config['num_epochs']), desc='Epoch', leave=True, position=0,
                       initial=start_epoch, total=config['num_epochs']):
         tqdm.write(f'Start training epoch {epoch:03d}')
@@ -254,7 +262,13 @@ def main(args: argparse.Namespace) -> None:
         writer.add_scalar('dev_eer', dev_eer, epoch)
         writer.add_scalar('dev_tdcf', dev_tdcf, epoch)
 
-        # Callback to exit early X Not yet, need early stopping after 7 epochs of not improving
+        # Callback to exit early
+        ###
+        if dev_eer <= best_dev_eer:
+            no_improve = 0
+        else:
+            no_improve += 1
+
         best_dev_tdcf = min(dev_tdcf, best_dev_tdcf)
         if best_dev_eer >= dev_eer:
             tqdm.write(f'Best model found at epoch {epoch}')
@@ -292,12 +306,22 @@ def main(args: argparse.Namespace) -> None:
         writer.add_scalar('best_dev_tdcf', best_dev_tdcf, epoch)
 
         ###
-        save_resume_state(model_tag, payload, build_train_state(
-            epoch, current_index, students, optimizers, schedulers, cache, labels_all,
-            ens_weight, ens_weight_hist, best_ens_weight,
-            dict(dev_eer=float(best_dev_eer), dev_tdcf=float(best_dev_tdcf), eval_eer=float(best_eval_eer), eval_tdcf=float(best_eval_tdcf)),
-            train_dl
-        ))
+        stopped_early = max_patience is not None and no_improve >= max_patience
+        save_resume_state(
+            model_tag, payload,
+            build_train_state(
+                epoch, current_index, students, optimizers, schedulers, cache, labels_all,
+                ens_weight, ens_weight_hist, best_ens_weight,
+                dict(dev_eer=float(best_dev_eer), dev_tdcf=float(best_dev_tdcf), eval_eer=float(best_eval_eer), eval_tdcf=float(best_eval_tdcf)),
+                train_dl,
+                no_improve=no_improve, stopped_early=stopped_early
+            )
+        )
+
+        ###
+        if stopped_early:
+            tqdm.write(f'Dev EER has not improved for {max_patience} epochs. Stopping early at epoch {epoch}.')
+            break
 
     print('Start final evaluation')
     produce_evaluation_file(eval_dl, students, device,
