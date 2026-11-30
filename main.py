@@ -1,5 +1,6 @@
 import os, sys
 os.makedirs('./models/checkpoints/students', exist_ok=True)
+import copy as copy_mod
 
 import argparse
 import json
@@ -19,6 +20,7 @@ from utils.loss_fn import ClassroomCache, ClassroomLoss
 from utils.ga import EnsembleWeightGA
 from utils.evaluation import calculate_tDCF_EER
 from utils.utilities import str_to_bool, set_seed, get_model, get_loader, create_optimizer, GS, collect_log_probs, cache_anchor_log_probs, anchor_cache_path, load_anchor_cache
+from utils.utilities import resume_payload, find_resume_run, build_train_state, save_resume_state, load_resume_state, restore_train_state
 
 warnings.filterwarnings('ignore', category=FutureWarning)
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -31,6 +33,8 @@ def main(args: argparse.Namespace) -> None:
 
     with open(args.teacher_config, 'r') as f:
         teacher_config = json.loads(f.read())
+
+    config_raw = copy_mod.deepcopy(config)
 
     model_config = {}
     optim_config = {}
@@ -54,6 +58,12 @@ def main(args: argparse.Namespace) -> None:
     eval_trial_path = (database_path /
                        f"ASVspoof2019_LA_cm_protocols/{prefix_la_2019}.cm.eval.trl.txt")
 
+    teacher_chkps = []
+    for file in natsorted(teacher_chkps_path.iterdir()):
+        if file.is_file():
+            teacher_chkps.append(str(file))
+    assert len(teacher_chkps) > 0, "No teacher checkpoints found."
+
     # Model related paths
     model_tag = '{}_{}_ep{}_bs{}'.format(
         track,
@@ -63,22 +73,34 @@ def main(args: argparse.Namespace) -> None:
     if args.comment:
         model_tag = model_tag + f"_{args.comment}"
     model_tag = output_dir / model_tag
+
+    ###
+    payload = resume_payload(config_raw, teacher_config, seed, teacher_chkps)
+    resume_state = None
+    start_epoch = 0
+    if args.resume:
+        match, closest = find_resume_run(output_dir, payload)
+        if match is None:
+            msg = 'No previous run matches the current configuration.'
+            if closest is not None:
+                msg += f' Closest run: {closest[0]} (differs in: {", ".join(closest[1])})'
+            sys.exit(msg)
+        model_tag = match[0]
+        resume_state = load_resume_state(model_tag)
+        start_epoch = resume_state['epoch'] + 1
+        print(f'Resuming {model_tag} from epoch {start_epoch}')
+
     model_save_path = model_tag / 'weights'
     ens_weight_save_path = model_tag / 'ens_weights'
     eval_score_path = model_tag / config['eval_output']
-    writer = SummaryWriter(model_tag)
-    for path in [model_tag, model_save_path, ens_weight_save_path, eval_score_path]:
+    writer = SummaryWriter(model_tag, purge_step=start_epoch if resume_state is not None else None)
+
+    for path in [model_tag, model_save_path, ens_weight_save_path]:
         try:
             os.makedirs(path, exist_ok=True)
         except OSError as e:
             print(f"Error creating directory {path}: {e}")
     copy(args.config, model_tag / 'config.conf')
-
-    teacher_chkps = []
-    for file in natsorted(teacher_chkps_path.iterdir()):
-        if file.is_file():
-            teacher_chkps.append(str(file))
-    assert len(teacher_chkps) > 0, "No teacher checkpoints found."
 
     print(f'Device: {device}')
     print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'No GPU')
@@ -136,7 +158,6 @@ def main(args: argparse.Namespace) -> None:
     val_dl = DataLoader(Subset(dev_dl.dataset, val_idx), batch_size=dev_dl.batch_size, shuffle=False)
     current_index = -1
     threshold = config['teacher'].get('threshold', 0.8)
-    ###
     anchor_cache = args.teacher_anchor_cache or anchor_cache_path(seed, len(val_idx), teacher_chkps)
     if os.path.isfile(anchor_cache):
         anchor_log_p = load_anchor_cache(anchor_cache, val_idx, teacher_chkps)
@@ -151,12 +172,30 @@ def main(args: argparse.Namespace) -> None:
     ens_weight = torch.full((len(model_config),), 1 / len(model_config))
     ens_weight_hist = []
     n_phase = len(optim_config['student1']['alpha'])
+    best_ens_weight = ens_weight
+
+    ###
+    if resume_state is not None:
+        restore_train_state(resume_state, students, optimizers, schedulers, cache, labels_all, train_dl)
+        current_index = resume_state['current_index']
+        ens_weight = resume_state['ens_weight']
+        ens_weight_hist = resume_state['ens_weight_hist']
+        best_ens_weight = resume_state['best_ens_weight']
+        best_dev_eer = resume_state['best']['dev_eer']
+        best_dev_tdcf = resume_state['best']['dev_tdcf']
+        best_eval_eer = resume_state['best']['eval_eer']
+        best_eval_tdcf = resume_state['best']['eval_tdcf']
+        if current_index >= 0:
+            teacher.load_state_dict(torch.load(teacher_chkps[current_index], map_location=device))
+            teacher.eval()
+        del resume_state
 
     # Training
-    for epoch in tqdm(range(config['num_epochs']), desc='Epoch', leave=True, position=0):
+    ###
+    for epoch in tqdm(range(start_epoch, config['num_epochs']), desc='Epoch', leave=True, position=0,
+                      initial=start_epoch, total=config['num_epochs']):
         tqdm.write(f'Start training epoch {epoch:03d}')
         if current_index < len(teacher_chkps) - 1:
-            ###
             new_index = min(
                 GS(collect_log_probs(s, val_dl, device, desc=f'Collect student {k+1}\'s cache'), anchor_log_p, current_index, threshold, desc=f'GS Student {k+1}: ')
                 for k, s in enumerate(students)
@@ -196,7 +235,6 @@ def main(args: argparse.Namespace) -> None:
             epoch_losses.append(loss_s) # (5,)
 
         ga = EnsembleWeightGA(n_models=len(students))
-        ###
         seen = cache.probs.sum(-1).gt(0).all(0)
         ens_weight = ga.evolve(cache.probs[:, seen].numpy(), labels_all[seen].numpy(), generations=50, patience=8)
         ens_weight_hist.append(ens_weight.copy())
@@ -216,7 +254,7 @@ def main(args: argparse.Namespace) -> None:
         writer.add_scalar('dev_eer', dev_eer, epoch)
         writer.add_scalar('dev_tdcf', dev_tdcf, epoch)
 
-        # Callback to exit early
+        # Callback to exit early X Not yet, need early stopping after 7 epochs of not improving
         best_dev_tdcf = min(dev_tdcf, best_dev_tdcf)
         if best_dev_eer >= dev_eer:
             tqdm.write(f'Best model found at epoch {epoch}')
@@ -253,8 +291,15 @@ def main(args: argparse.Namespace) -> None:
         writer.add_scalar('best_dev_eer', best_dev_eer, epoch)
         writer.add_scalar('best_dev_tdcf', best_dev_tdcf, epoch)
 
+        ###
+        save_resume_state(model_tag, payload, build_train_state(
+            epoch, current_index, students, optimizers, schedulers, cache, labels_all,
+            ens_weight, ens_weight_hist, best_ens_weight,
+            dict(dev_eer=float(best_dev_eer), dev_tdcf=float(best_dev_tdcf), eval_eer=float(best_eval_eer), eval_tdcf=float(best_eval_tdcf)),
+            train_dl
+        ))
+
     print('Start final evaluation')
-    epoch += 1
     produce_evaluation_file(eval_dl, students, device,
                             best_ens_weight, eval_score_path, eval_trial_path)
     eval_eer, eval_tdcf = calculate_tDCF_EER(
@@ -416,4 +461,7 @@ if __name__ == '__main__':
                         default=None,
                         help='directory to the model weight file (can be also given in the config file)'
     )
+    parser.add_argument('--resume',
+                        action='store_true',
+                        help='when this flag is given, resumes training from the last epoch')
     main(parser.parse_args())
