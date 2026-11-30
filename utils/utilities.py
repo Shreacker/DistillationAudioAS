@@ -1,6 +1,11 @@
 import os
 import random
 import sys
+###
+import json
+import hashlib
+from datetime import datetime
+from pathlib import Path
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
@@ -265,3 +270,125 @@ def GS(
             return j - 1
 
     return n_anchors - 1
+###
+_FP_IGNORE_TOP = {'eval_output', 'eval_all_best'}
+_FP_IGNORE_STUDENT = {'model_path'}
+
+def resume_payload(config, teacher_config, seed, teacher_checkpoints):
+    cfg = {k: v for k, v in config.items() if k not in _FP_IGNORE_TOP}
+    for k, v in cfg.items():
+        if k.startswith('student') and isinstance(v, dict):
+            cfg[k] = {kk: vv for kk, vv in v.items() if kk not in _FP_IGNORE_STUDENT}
+
+    return {
+        'config': cfg,
+        'teacher_config': teacher_config,
+        'seed': seed,
+        'teacher_chkps': [os.path.basename(c) for c in teacher_checkpoints]
+    }
+
+def config_fingerprint(payload):
+    return hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+def _diff_keys(a, b, prefix=''):
+    diffs = []
+    for k in sorted(set(a) | set(b)):
+        p = f'{prefix}{k}'
+        if k not in a or k not in b:
+            diffs.append(p)
+        elif isinstance(a[k], dict) and isinstance(b[k], dict):
+            diffs += _diff_keys(a[k], b[k], p + '.')
+        elif a[k] != b[k]:
+            diffs.append(p)
+
+    return diffs
+
+def find_resume_run(output_dir, payload):
+    fp = config_fingerprint(payload)
+    match, closest = None, None
+    for state_file in Path(output_dir).glob('*/resume/state.json'):
+        with open(state_file, 'r') as f:
+            st = json.load(f)
+        run_dir = state_file.parent.parent
+        if st['fingerprint'] == fp:
+            if match is None or st['epoch'] > match[1]['epoch']:
+                match = (run_dir, st)
+        else:
+            d = _diff_keys(payload, st.get('payload', {}))
+            if closest is None or len(d) < len(closest[1]):
+                closest = (run_dir, d)
+
+    return match, closest
+
+def build_train_state(epoch, current_index, students, optimizers, schedulers, cache, labels_all,
+                      ens_weight, ens_weight_hist, best_ens_weight, best, train_dl):
+    return {
+        'epoch': epoch,
+        'current_index': current_index,
+        'students': [m.state_dict() for m in students],
+        'optim_base': [o.base_optimizer.state_dict() if hasattr(o, 'base_optimizer') else None for o in optimizers],
+        'optim': [o.state_dict() for o in optimizers],
+        'sched': [sc.state_dict() if sc is not None else None for sc in schedulers],
+        'cache_probs': cache.probs,
+        'cache_filled': list(cache.filled),
+        'labels_all': labels_all,
+        'ens_weight': ens_weight,
+        'ens_weight_hist': ens_weight_hist,
+        'best_ens_weight': best_ens_weight,
+        'best': best,
+        'rng': {
+            'python': random.getstate(),
+            'numpy': np.random.get_state(),
+            'torch': torch.get_rng_state(),
+            'cuda': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+            'loader': train_dl.generator.get_state() if train_dl.generator is not None else None
+        }
+    }
+
+def save_resume_state(run_dir, payload, state):
+    d = Path(run_dir) / 'resume'
+    d.mkdir(parents=True, exist_ok=True)
+
+    tmp = d / 'last.pth.tmp'
+    torch.save(state, tmp)
+    os.replace(tmp, d / 'last.pth')
+
+    info = {
+        'fingerprint': config_fingerprint(payload),
+        'epoch': state['epoch'],
+        'current_index': state['current_index'],
+        'best': state['best'],
+        'time': datetime.now().isoformat(timespec='seconds'),
+        'payload': payload
+    }
+    tmp = d / 'state.json.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(info, f, indent=2)
+    os.replace(tmp, d / 'state.json')
+
+def load_resume_state(run_dir):
+    return torch.load(Path(run_dir) / 'resume' / 'last.pth', map_location='cpu', weights_only=False)
+
+def restore_train_state(state, students, optimizers, schedulers, cache, labels_all, train_dl):
+    for m, sd in zip(students, state['students']):
+        m.load_state_dict(sd)
+    for o, base_sd, sd in zip(optimizers, state['optim_base'], state['optim']):
+        if base_sd is not None:
+            o.base_optimizer.load_state_dict(base_sd)
+        o.load_state_dict(sd)
+    for sc, sd in zip(schedulers, state['sched']):
+        if sc is not None and sd is not None:
+            sc.load_state_dict(sd)
+
+    cache.probs.copy_(state['cache_probs'])
+    cache.filled = list(state['cache_filled'])
+    labels_all.copy_(state['labels_all'])
+
+    rng = state['rng']
+    random.setstate(rng['python'])
+    np.random.set_state(rng['numpy'])
+    torch.set_rng_state(rng['torch'])
+    if rng['cuda'] is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(rng['cuda'])
+    if rng['loader'] is not None and train_dl.generator is not None:
+        train_dl.generator.set_state(rng['loader'])
