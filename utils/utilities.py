@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from importlib import import_module
 from tqdm import tqdm
 
+from data_utils.rawboost_aug import RawBoostConfig
 from data_utils.ASVspoof2019 import Dataset_ASVspoof2019_train, Dataset_ASVspoof2019_devNeval, genSpoof_list
 from utils.sam import SAM
 
@@ -136,7 +137,12 @@ def get_loader(
                                             is_eval=False)
     print("no. training files:", len(file_train))
 
-    train_set = Dataset_ASVspoof2019_train(list_IDs=file_train, labels=d_label_trn, base_dir=trn_database_path)
+    train_set = Dataset_ASVspoof2019_train(list_IDs=file_train,
+                                           labels=d_label_trn,
+                                           base_dir=trn_database_path,
+                                           rawboost_config=RawBoostConfig,
+                                           rawboost_algo=[1, 2, 3, 8],
+                                           rawboost_proba=0.7)
     gen = torch.Generator()
     gen.manual_seed(seed)
 
