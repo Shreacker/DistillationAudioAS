@@ -3,6 +3,7 @@ import random
 import sys
 import json
 import hashlib
+import dataclasses
 from datetime import datetime
 from pathlib import Path
 import numpy as np
@@ -56,8 +57,33 @@ def collect_log_probs(model, dl, device='cpu', desc=None):
     return torch.cat(out)
 
 ###
-def anchor_cache_path(seed, n_val, teacher_checkpoints, root='./models/checkpoints/teacher_anchor_cache'):
-    return os.path.join(root, f'seed{seed}_n{n_val}_A{len(teacher_checkpoints)}.pth')
+def teacher_cache_dir(seed, train_dl, teacher_config, teacher_checkpoints, root='./models/checkpoints'):
+    ds = train_dl.dataset
+    rb = ds.rawboost_config
+    key = {
+        'seed': seed,
+        'batch_size': train_dl.batch_size,
+        'num_workers': train_dl.num_workers,
+        'drop_last': train_dl.drop_last,
+        'train_dir': Path(ds.base_dir).name,
+        'n_train': len(ds),
+        'cut': ds.cut,
+        'rawboost_algo': ds.rawboost_algo,
+        'rawboost_proba': ds.rawboost_proba,
+        'rawboost_config': {f.name: getattr(rb, f.name) for f in dataclasses.fields(rb)},
+        'teacher_model_config': teacher_config['model_config'],
+        'teacher_chkps': [os.path.basename(c) for c in teacher_checkpoints]
+    }
+    h = hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()[:8]
+    d = Path(root) / f'teacher_cache_seed{seed}_bs{train_dl.batch_size}_A{len(teacher_checkpoints)}_{h}'
+    d.mkdir(parents=True, exist_ok=True)
+
+    meta = d / 'meta.json'
+    if not meta.is_file():
+        with open(meta, 'w') as f:
+            json.dump(key, f, indent=2)
+
+    return d
 
 ###
 def cache_anchor_log_probs(teacher_model, teacher_checkpoints, dl, save_path, seed, val_idx, device='cpu'):
@@ -85,6 +111,70 @@ def load_anchor_cache(path, val_idx, teacher_checkpoints):
 
     return d['log_p']
 
+###
+def epoch_seed(seed, epoch):
+    return int(np.random.SeedSequence([seed, epoch]).generate_state(1)[0])
+
+###
+def reseed_loader(dl, seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    dl.generator.manual_seed(seed)
+
+###
+class TeacherTrainCache:
+    def __init__(self, path, anchor_name, e_seed):
+        self.path = Path(path)
+        self.anchor_name = anchor_name
+        self.e_seed = e_seed
+        self.idx, self.x_sum, self.logits = [], [], []
+        self.dirty = False
+
+        if self.path.is_file():
+            d = torch.load(self.path, map_location='cpu')
+            if d['anchor'] == anchor_name and d['epoch_seed'] == e_seed:
+                self.idx, self.x_sum, self.logits = d['idx'], d['x_sum'], d['logits']
+
+    @property
+    def n_cached(self):
+        return len(self.logits)
+
+    def lookup(self, k, idx, x_sum):
+        if k < self.n_cached and torch.equal(self.idx[k], idx) and \
+                abs(self.x_sum[k] - x_sum) <= 1e-6 * max(1.0, abs(x_sum)):
+            return self.logits[k]
+
+        return None
+
+    def store(self, k, idx, x_sum, logits):
+        entry = (idx.clone(), x_sum, logits.detach().float().cpu())
+        if k < self.n_cached:
+            self.idx[k], self.x_sum[k], self.logits[k] = entry
+        elif k == self.n_cached:
+            self.idx.append(entry[0])
+            self.x_sum.append(entry[1])
+            self.logits.append(entry[2])
+        else:
+            return
+        self.dirty = True
+
+    def finish(self, n_batches):
+        if self.n_cached > n_batches:
+            del self.idx[n_batches:], self.x_sum[n_batches:], self.logits[n_batches:]
+            self.dirty = True
+
+        if self.dirty and self.n_cached == n_batches:
+            tmp = self.path.with_name(self.path.name + '.tmp')
+            torch.save({
+                'anchor': self.anchor_name,
+                'epoch_seed': self.e_seed,
+                'idx': self.idx,
+                'x_sum': self.x_sum,
+                'logits': self.logits
+            }, tmp)
+            os.replace(tmp, self.path)
+            self.dirty = False
+
 def seed_worker(worker_id):
     worker_seed = torch.initial_seed() % 2**32
     np.random.seed(worker_seed)
@@ -94,6 +184,8 @@ def set_seed(seed):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
 
 def get_model(model_config: dict, model: str='Student', device: torch.device=torch.device('cpu')):
     if model.lower() == 'student':
@@ -140,7 +232,7 @@ def get_loader(
     train_set = Dataset_ASVspoof2019_train(list_IDs=file_train,
                                            labels=d_label_trn,
                                            base_dir=trn_database_path,
-                                           rawboost_config=RawBoostConfig,
+                                           rawboost_config=RawBoostConfig(),
                                            rawboost_algo=[1, 2, 3, 8],
                                            rawboost_proba=0.7)
     gen = torch.Generator()

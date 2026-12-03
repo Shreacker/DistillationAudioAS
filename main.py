@@ -19,7 +19,8 @@ from natsort import natsorted
 from utils.loss_fn import ClassroomCache, ClassroomLoss
 from utils.ga import EnsembleWeightGA
 from utils.evaluation import calculate_tDCF_EER
-from utils.utilities import str_to_bool, set_seed, get_model, get_loader, create_optimizer, GS, collect_log_probs, cache_anchor_log_probs, anchor_cache_path, load_anchor_cache
+from utils.utilities import str_to_bool, set_seed, get_model, get_loader, create_optimizer, GS, collect_log_probs, cache_anchor_log_probs, teacher_cache_dir, load_anchor_cache
+from utils.utilities import epoch_seed, reseed_loader, TeacherTrainCache
 from utils.utilities import resume_payload, find_resume_run, build_train_state, save_resume_state, load_resume_state, restore_train_state
 
 warnings.filterwarnings('ignore', category=FutureWarning)
@@ -153,12 +154,13 @@ def main(args: argparse.Namespace) -> None:
     metric_path = model_tag / 'metrics'
     os.makedirs(metric_path, exist_ok=True)
 
-    ###
     val_idx = torch.randperm(len(dev_dl.dataset), generator=torch.Generator().manual_seed(args.seed))[:1000].tolist()
     val_dl = DataLoader(Subset(dev_dl.dataset, val_idx), batch_size=dev_dl.batch_size, shuffle=False)
     current_index = -1
     threshold = config['teacher'].get('threshold', 0.8)
-    anchor_cache = args.teacher_anchor_cache or anchor_cache_path(seed, len(val_idx), teacher_chkps)
+    ###
+    t_cache_dir = teacher_cache_dir(seed, train_dl, teacher_config, teacher_chkps)
+    anchor_cache = args.teacher_anchor_cache or t_cache_dir / f'anchor_n{len(val_idx)}.pth'
     if os.path.isfile(anchor_cache):
         anchor_log_p = load_anchor_cache(anchor_cache, val_idx, teacher_chkps)
         tqdm.write(f'Loaded teacher anchor cache: {anchor_cache}')
@@ -214,6 +216,14 @@ def main(args: argparse.Namespace) -> None:
                 teacher.eval()
         
         tqdm.write(f'Teacher checkpoint index: {current_index}')
+        ###
+        e_seed = epoch_seed(seed, epoch)
+        t_cache = TeacherTrainCache(
+            t_cache_dir / f'train_ep{epoch:03d}_C{current_index}.pth',
+            os.path.basename(teacher_chkps[current_index]),
+            e_seed
+        )
+        tqdm.write(f'Teacher train cache: {t_cache.path.name} ({t_cache.n_cached}/{len(train_dl)} batches cached)')
         phase = min(n_phase - 1, current_index * n_phase // len(teacher_chkps))
         epoch_losses = []
         
@@ -238,7 +248,10 @@ def main(args: argparse.Namespace) -> None:
                 hp,
                 ens_weight,
                 labels_all,
-                oc.get('scheduler')
+                oc.get('scheduler'),
+                t_cache,
+                e_seed,
+                record=(i == 0)
             )
             epoch_losses.append(loss_s) # (5,)
 
@@ -263,7 +276,6 @@ def main(args: argparse.Namespace) -> None:
         writer.add_scalar('dev_tdcf', dev_tdcf, epoch)
 
         # Callback to exit early
-        ###
         if dev_eer <= best_dev_eer:
             no_improve = 0
         else:
@@ -351,6 +363,9 @@ def train_epoch(
         ens_weight,
         labels_all: torch.Tensor,
         sched_name: str | None,
+        t_cache: TeacherTrainCache,
+        e_seed: int,
+        record: bool=False,
 ):
     running_loss = 0
     num_total = 0.0
@@ -358,17 +373,33 @@ def train_epoch(
     model.train()
     teacher.eval()
 
-    pbar = tqdm(train_dl, desc=f'Student {s+1}', leave=False, position=2)
-    for batch_x, batch_y, idx in pbar:
+    ###
+    reseed_loader(train_dl, e_seed)
+    n_prev = t_cache.n_cached
+    caching = record and n_prev < len(train_dl)
+    warned = False
+    pbar = tqdm(train_dl, desc=f'Student {s+1}' + (' (caching teacher)' if caching else ''), leave=False, position=2)
+    for k, (batch_x, batch_y, idx) in enumerate(pbar):
         batch_size = batch_x.size(0)
         num_total += batch_size
         ii += 1
+        x_sum = batch_x.double().sum().item()
         batch_x = batch_x.to(device)
         batch_y = batch_y.view(-1).type(torch.int64).to(device)
 
-        # Teacher forward runs once per student per epoch -> Cache teacher logits
-        with torch.no_grad():
-            _, teacher_logits = teacher(batch_x)
+        ###
+        teacher_logits = t_cache.lookup(k, idx, x_sum)
+        if teacher_logits is None:
+            if not warned and (not record or k < n_prev):
+                tqdm.write(f'Teacher cache mismatch at batch {k} (student {s+1}): ' +
+                           ('re-recording stale entries.' if record else 'running teacher live.'))
+                warned = True
+            with torch.no_grad():
+                _, teacher_logits = teacher(batch_x)
+            if record:
+                t_cache.store(k, idx, x_sum, teacher_logits)
+        else:
+            teacher_logits = teacher_logits.to(device, non_blocking=True)
 
         # First forward-backward pass
         optim.zero_grad()
@@ -397,6 +428,9 @@ def train_epoch(
 
     running_loss /= num_total
     cache.mark_filled(s)
+    ###
+    if record:
+        t_cache.finish(ii)
 
     return running_loss
 
