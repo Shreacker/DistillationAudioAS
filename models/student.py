@@ -82,46 +82,6 @@ class BasicBlock(nn.Module):
 
         return feat
 
-@fc.delegates(BasicBlock)
-class Student(nn.Module):
-    def __init__(
-            self,
-            in_channels,
-            out_channels,
-            B: int=3,
-            Rs: list|np.ndarray=[2, 2, 3],
-            Ks: list|np.ndarray=[1, 3, 5],
-            Ds: list|np.ndarray=[[1, 3], [1, 3], [1, 3, 5]],
-            num_classes: int=1000,
-            **kwargs
-    ):
-        super().__init__()
-
-        self.blocks = nn.Sequential()
-        for i in range(B):
-            self.blocks.append(BasicBlock(
-                                    in_channels=in_channels,
-                                    out_channels=out_channels,
-                                    R=Rs[i],
-                                    kernel_size=Ks[i],
-                                    dilation=Ds[i],
-                                    **kwargs
-                              ))
-            in_channels = out_channels
-
-        self.avg_pooling = nn.AdaptiveAvgPool2d(1)
-        # self.max_pooling = nn.AdaptiveMaxPool2d(1)
-        self.fc = nn.Sequential(nn.Linear(out_channels, 512), nn.ReLU(), nn.Linear(512, num_classes))
-
-    def forward(self, x: torch.Tensor):
-        if x.dim() == 3: x = x.unsqueeze(1)
-        
-        feat = self.blocks(x)
-        feat = self.avg_pooling(feat).flatten(1)
-        logits = self.fc(feat)
-
-        return logits
-
 class Student(nn.Module):
     def __init__(self, d_args):
         super().__init__()
