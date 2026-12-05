@@ -20,12 +20,14 @@ class ClassroomLoss(nn.Module):
             self,
             weight: torch.Tensor | None = None,
             label_smoothing: float=0.0,
-            eps: float=1e-8
+            eps: float=1e-8,
+            ce_floor: float=0.3
     ):
         super().__init__()
         self.register_buffer('weight', weight)
         self.label_smoothing = label_smoothing
         self.eps = eps
+        self.ce_floor = ce_floor
 
     def forward(
             self,
@@ -38,30 +40,37 @@ class ClassroomLoss(nn.Module):
             alpha: float=0.0,
             beta: float=0.0,
             lambda_: float=0.0,
-            gamma: float = 1.0,
+            gamma: float=1.0,
     ) -> torch.Tensor:
         
         w = _importance_weight(teacher_logits, gamma)
-        
+        w = w * (teacher_logits.argmax(dim=-1) == target).float() # w = 0 whenever teacher disagrees with the label
+
+        if self.weight is not None:
+            cw = self.weight[target]
+            cw = cw / cw.mean()
+        else:
+            cw = torch.ones_like(w)
+
         ce = F.cross_entropy(
             student_logits, target,
             weight=self.weight,
             reduction='none',
             label_smoothing=self.label_smoothing
         )
-        loss = ((1.0 - w) * ce).mean()
+        loss = ((1.0 - w).clamp_min(self.ce_floor) * ce).mean()
 
         log_ps = F.log_softmax(student_logits / T, dim=-1)
         
         if alpha > 0:
             p_t = F.softmax(teacher_logits.detach() / T, dim=-1)
             rco = F.kl_div(log_ps, p_t, reduction='none').sum(dim=-1)
-            loss = loss + (alpha * T**2 * (w * rco).mean())
+            loss = loss + (alpha * T**2 * (cw * w * rco).mean())
 
         if beta > 0 and classroom_probs is not None:
             p_c = F.softmax(torch.log(classroom_probs.clamp_min(self.eps)) / T, dim=-1)
             kl = F.kl_div(log_ps, p_c, reduction='none').sum(dim=-1)
-            loss = loss + (beta * T**2 * kl.mean())
+            loss = loss + (beta * T**2 * (cw * kl).mean())
 
         if lambda_ > 0 and peer_probs is not None:
             p_s = F.softmax(student_logits, dim=-1)
