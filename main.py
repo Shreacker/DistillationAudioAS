@@ -320,9 +320,9 @@ def main(args: argparse.Namespace) -> None:
                     output_file=metric_path / f't-DCF_EER_{epoch:03d}epo.txt'
                 )
 
-                log_text = f'epoch{epoch:03d}, '
+                log_text = f'epoch{epoch:03d}: '
                 if eval_eer < best_eval_eer:
-                    log_text += f'best eer, {eval_eer:.4f}%'
+                    log_text += f'best eer, {eval_eer:.4f}%, '
                     best_eval_eer = eval_eer
                 if eval_tdcf < best_eval_tdcf:
                     log_text += f'best tdcf, {eval_tdcf:.4f}'
