@@ -11,7 +11,7 @@ import torch
 from torch.utils.data import DataLoader
 from torch.nn import functional as F
 from importlib import import_module
-from tqdm import tqdm
+from tqdm.auto import tqdm
 
 from data_utils.rawboost_aug import RawBoostConfig
 from data_utils.ASVspoof2019 import Dataset_ASVspoof2019_train, Dataset_ASVspoof2019_devNeval, genSpoof_list
