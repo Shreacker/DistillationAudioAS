@@ -1,11 +1,12 @@
+import random
+import warnings
+
 import numpy as np
 import torch
-from torch import Tensor
-import random
 import torch.nn as nn
 import torch.nn.functional as F
-import fastcore.all as fc
-import warnings
+from torch import Tensor
+from torch.nn.modules.utils import _pair
 
 class DilatedDSConv(nn.Module):
     def __init__(
@@ -16,7 +17,8 @@ class DilatedDSConv(nn.Module):
             dilation
     ):
         super().__init__()
-        padding = dilation * (kernel_size - 1) // 2
+        kernel_size, dilation = _pair(kernel_size), _pair(dilation)
+        padding = tuple(d * (k - 1) // 2 for k, d in zip(kernel_size, dilation))
 
         self.depthwise = nn.Conv2d(
             in_channels,
