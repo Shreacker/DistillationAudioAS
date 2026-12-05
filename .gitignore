@@ -8,6 +8,7 @@ data/
 checkpoints/
 results/
 test.*
+*.ipynb
 
 # Teacher model
 AASIST/
