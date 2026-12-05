@@ -420,9 +420,10 @@ def find_resume_run(output_dir, payload):
 
 def build_train_state(epoch, current_index, students, optimizers, schedulers, cache, labels_all,
                       ens_weight, ens_weight_hist, best_ens_weight, best, train_dl,
-                      no_improve=0, stopped_early=False):
+                      no_improve=0, stopped_early=False, stage_state=None):
     return {
         'epoch': epoch,
+        'stage_state': stage_state,
         'no_improve': no_improve,
         'stopped_early': stopped_early,
         'current_index': current_index,

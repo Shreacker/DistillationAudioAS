@@ -75,6 +75,7 @@ def main(args: argparse.Namespace) -> None:
         model_tag = model_tag + f"_{args.comment}"
     model_tag = output_dir / model_tag
 
+    # Resume training
     payload = resume_payload(config_raw, teacher_config, seed, teacher_chkps)
     resume_state = None
     start_epoch = 0
@@ -160,7 +161,6 @@ def main(args: argparse.Namespace) -> None:
     val_dl = DataLoader(Subset(dev_dl.dataset, val_idx), batch_size=dev_dl.batch_size, shuffle=False)
     current_index = -1
     threshold = config['teacher'].get('threshold', 0.8)
-    ###
     t_cache_dir = teacher_cache_dir(seed, train_dl, teacher_config, teacher_chkps)
     anchor_cache = args.teacher_anchor_cache or t_cache_dir / f'anchor_n{len(val_idx)}.pth'
     if os.path.isfile(anchor_cache):
@@ -182,7 +182,12 @@ def main(args: argparse.Namespace) -> None:
     stopped_early = False
     max_patience = config.get('patience')
 
-    ###
+    STAGE_EPOCH_FRAC = [0.35, 0.70]
+    RAMP_EPOCHS = 3
+    stage, stage_start, ramp_from = 0, 0, None
+    eff_hp = [{k: optim_config[s][k][0] for k in ('alpha', 'beta', 'lambda_')} for s in model_config]
+
+    # Restore resume state
     if resume_state is not None:
         restore_train_state(resume_state, students, optimizers, schedulers, cache, labels_all, train_dl)
         current_index = resume_state['current_index']
@@ -195,6 +200,10 @@ def main(args: argparse.Namespace) -> None:
         best_eval_tdcf = resume_state['best']['eval_tdcf']
         no_improve = resume_state.get('no_improve', 0)
         stopped_early = resume_state.get('stopped_early', False)
+
+        st = resume_state.get('stage_state')
+        if st is not None:
+            stage, stage_start, ramp_from, eff_hp = st['stage'], st['stage_start'], st['ramp_from'], st['eff_hp']
         if stopped_early:
             start_epoch = config['num_epochs']
             print('Previous run had stopped early. Skipping to final evaluation.')
@@ -218,7 +227,6 @@ def main(args: argparse.Namespace) -> None:
                 teacher.eval()
         
         tqdm.write(f'Teacher checkpoint index: {current_index}')
-        ###
         e_seed = epoch_seed(seed, epoch)
         t_cache = TeacherTrainCache(
             t_cache_dir / f'train_ep{epoch:03d}_C{current_index}.pth',
@@ -226,18 +234,28 @@ def main(args: argparse.Namespace) -> None:
             e_seed
         )
         tqdm.write(f'Teacher train cache: {t_cache.path.name} ({t_cache.n_cached}/{len(train_dl)} batches cached)')
-        phase = min(n_phase - 1, current_index * n_phase // len(teacher_chkps))
+
+        anchor_stage = min(n_phase - 1, current_index * n_phase // len(teacher_chkps))
+        epoch_stage = min(n_phase - 1, sum(epoch >= f * config['num_epochs'] for f in STAGE_EPOCH_FRAC))
+        target_stage = max(stage, anchor_stage, epoch_stage)
+        if target_stage != stage:
+            ramp_from = [dict(h) for h in eff_hp]
+            stage, stage_start = target_stage, epoch
+            no_improve = 0
+        in_ramp = ramp_from is not None and epoch - stage_start < RAMP_EPOCHS
+        r = min(1.0, (epoch - stage_start + 1) / RAMP_EPOCHS) if ramp_from is not None else 1.0
+        tqdm.write(f'Stage {stage + 1} (anchor-based: {anchor_stage + 1}, epoch-based: {epoch_stage + 1}) | ramp {r:.2f}')
+        writer.add_scalar('stage', stage + 1, epoch)
         epoch_losses = []
-        
+
         for i, (s, m) in enumerate(tqdm(zip(model_config.keys(), students), total=len(students), desc='Students', leave=False, position=1)):
             oc = optim_config[s]
-            hp = dict(
-                    T=oc['T'],
-                    alpha=oc['alpha'][phase],
-                    beta=oc['beta'][phase],
-                    lambda_=oc['lambda_'][phase],
-                    gamma=oc['gamma']
-                )
+            eff_hp[i] = {
+                k: oc[k][stage] if ramp_from is None else ramp_from[i][k] + (oc[k][stage] - ramp_from[i][k]) * r
+                for k in ('alpha', 'beta', 'lambda_')
+            }
+            hp = dict(T=oc['T'], gamma=oc['gamma'], **eff_hp[i])
+
             loss_s = train_epoch(
                 train_dl,
                 m, i,
@@ -280,7 +298,7 @@ def main(args: argparse.Namespace) -> None:
         # Callback to exit early
         if dev_eer <= best_dev_eer:
             no_improve = 0
-        else:
+        elif not in_ramp:
             no_improve += 1
 
         best_dev_tdcf = min(dev_tdcf, best_dev_tdcf)
@@ -328,11 +346,11 @@ def main(args: argparse.Namespace) -> None:
                 ens_weight, ens_weight_hist, best_ens_weight,
                 dict(dev_eer=float(best_dev_eer), dev_tdcf=float(best_dev_tdcf), eval_eer=float(best_eval_eer), eval_tdcf=float(best_eval_tdcf)),
                 train_dl,
-                no_improve=no_improve, stopped_early=stopped_early
+                no_improve=no_improve, stopped_early=stopped_early,
+                stage_state=dict(stage=stage, stage_start=stage_start, ramp_from=ramp_from, eff_hp=eff_hp)
             )
         )
 
-        ###
         if stopped_early:
             tqdm.write(f'Dev EER has not improved for {max_patience} epochs. Stopping early at epoch {epoch}.')
             break
@@ -375,7 +393,6 @@ def train_epoch(
     model.train()
     teacher.eval()
 
-    ###
     reseed_loader(train_dl, e_seed)
     n_prev = t_cache.n_cached
     caching = record and n_prev < len(train_dl)
@@ -389,7 +406,6 @@ def train_epoch(
         batch_x = batch_x.to(device)
         batch_y = batch_y.view(-1).type(torch.int64).to(device)
 
-        ###
         teacher_logits = t_cache.lookup(k, idx, x_sum)
         if teacher_logits is None:
             if not warned and (not record or k < n_prev):
@@ -430,7 +446,7 @@ def train_epoch(
 
     running_loss /= num_total
     cache.mark_filled(s)
-    ###
+
     if record:
         t_cache.finish(ii)
 
