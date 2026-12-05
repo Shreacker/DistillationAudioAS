@@ -35,7 +35,6 @@ class ClassroomLoss(nn.Module):
             target: torch.Tensor,
             teacher_logits: torch.Tensor,
             classroom_probs: torch.Tensor | None = None,
-            peer_probs: torch.Tensor=None,
             T: float=1.0,
             alpha: float=0.0,
             beta: float=0.0,
@@ -70,12 +69,15 @@ class ClassroomLoss(nn.Module):
         if beta > 0 and classroom_probs is not None:
             p_c = F.softmax(torch.log(classroom_probs.clamp_min(self.eps)) / T, dim=-1)
             kl = F.kl_div(log_ps, p_c, reduction='none').sum(dim=-1)
-            loss = loss + (beta * T**2 * (cw * kl).mean())
+            p_true = classroom_probs.gather(1, target.view(-1, 1)).squeeze(1)
+            gate = (classroom_probs.argmax(dim=-1) == target).float() * p_true
+            loss = loss + (beta * T**2 * (cw * gate * kl).mean())
 
-        if lambda_ > 0 and peer_probs is not None:
-            p_s = F.softmax(student_logits, dim=-1)
-            cos = F.cosine_similarity(p_s.unsqueeze(0), peer_probs, dim=-1)
-            loss = loss + lambda_*cos.mean()
+        if lambda_ > 0 and classroom_probs is not None:
+            p_i = F.softmax(student_logits, dim=-1)[:, 1]
+            p_bar = classroom_probs[:, 1].detach()
+            ens_err = p_bar - target.float()
+            loss = loss + lambda_ * (cw * (p_i - p_bar) * ens_err).mean()
 
         return loss
 
@@ -95,15 +97,14 @@ class ClassroomCache:
     def get(self, s: int, idx: torch.Tensor, device, ens_weight=None):
         others = [j for j in range(self.n) if j != s and self.filled[j]]
         if not others:
-            return None, None
-        
-        peers = self.probs[others][:, idx.cpu()].to(device)
+            return None
+
         if ens_weight is None:
             w = torch.ones(len(others))
         else:
             w = torch.as_tensor([ens_weight[j] for j in others], dtype=torch.float32)
-        
-        w = (w / w.sum()).to(device)
-        classroom = torch.tensordot(w, peers, dims=1)
 
-        return classroom, peers
+        w = w / w.sum()
+        classroom = torch.tensordot(w, self.probs[others][:, idx.cpu()], dims=1)
+
+        return classroom.to(device)
