@@ -35,10 +35,10 @@ class TemporalGate(nn.Module):
         self.conv = nn.Conv1d(2, 1, k, padding=k // 2, bias=False)
 
     def forward(self, x):
-        s = torch.cat([x.mean(1, keepdim=True),
-                       x.amax(1, keepdim=True)], dim=1)
+        s = torch.stack([x.mean(dim=(1, 2)),
+                         x.amax(dim=(1, 2))], dim=1)
 
-        return x * F.sigmoid(self.conv(s))
+        return x * F.sigmoid(self.conv(s)).unsqueeze(2)
 
 class BasicBlock(nn.Module):
     def __init__(
@@ -76,9 +76,7 @@ class BasicBlock(nn.Module):
     def forward(self, x: torch.Tensor):
         feat = self.dds(x)
         feat = self.eca(feat)
-        b,c,h,w = feat.shape
-        feat = self.gate(feat.reshape(b,c,-1))
-        feat = feat.reshape(b,c,h,w) + self.shortcut(x)
+        feat = self.gate(feat) + self.shortcut(x)
 
         return feat
 
