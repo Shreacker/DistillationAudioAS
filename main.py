@@ -112,7 +112,10 @@ def main(args: argparse.Namespace) -> None:
     print('--Students params count--')
     students = [get_model(model_config[s], 'Student', device) for s in model_config.keys()]
     train_dl, dev_dl, eval_dl = get_loader(
-        database_path, args.seed, config
+        database_path, args.seed, config,
+        rawboost_algo=[1, 3, 4, 5, 6, 7],
+        # rawboost_algo=5, # baseline
+        rawboost_proba=0.6
     )
 
     # Evaluates pretrained checkpoints

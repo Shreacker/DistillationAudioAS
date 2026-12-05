@@ -204,7 +204,8 @@ def get_model(model_config: dict, model: str='Student', device: torch.device=tor
 def get_loader(
         database_path: str,
         seed: int,
-        config: dict
+        config: dict,
+        **kwargs
 ) -> list[torch.utils.data.DataLoader]:
     track = config['track']
     prefix_2019 = f'ASVspoof2019.{track}'
@@ -233,8 +234,8 @@ def get_loader(
                                            labels=d_label_trn,
                                            base_dir=trn_database_path,
                                            rawboost_config=RawBoostConfig(),
-                                           rawboost_algo=[1, 2, 3, 8],
-                                           rawboost_proba=0.7)
+                                           rawboost_algo=kwargs['rawboost_algo'],
+                                           rawboost_proba=kwargs['rawboost_proba'])
     gen = torch.Generator()
     gen.manual_seed(seed)
 

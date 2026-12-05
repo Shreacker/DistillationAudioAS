@@ -99,7 +99,7 @@ class RawBoostConfig:
     N_f: int = 5
     P: int = 10
     g_sd: int = 2
-    SNRmin: int = 10
+    SNRmin: int = 20 # 15, 20
     SNRmax: int = 40
 
 def _lnl(x, sr, c):

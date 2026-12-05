@@ -58,8 +58,8 @@ def pad_random(x: np.ndarray, max_len: int = 64600):
 class Dataset_ASVspoof2019_train(Dataset):
     def __init__(
             self, list_IDs, labels, base_dir,
-            rawboost_config: Optional[RawBoostConfig],
-            rawboost_algo: Union[int, Sequence[int]],
+            rawboost_config: Optional[RawBoostConfig]=RawBoostConfig(),
+            rawboost_algo: Union[int, Sequence[int]]=0,
             rawboost_proba: float=1.0
     ):
         """
