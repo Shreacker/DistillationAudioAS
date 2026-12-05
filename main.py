@@ -75,7 +75,6 @@ def main(args: argparse.Namespace) -> None:
         model_tag = model_tag + f"_{args.comment}"
     model_tag = output_dir / model_tag
 
-    ###
     payload = resume_payload(config_raw, teacher_config, seed, teacher_chkps)
     resume_state = None
     start_epoch = 0
@@ -407,8 +406,8 @@ def train_epoch(
         # First forward-backward pass
         optim.zero_grad()
         logits = model(batch_x)
-        classroom, peers = cache.get(s, idx, device, ens_weight)
-        batch_loss = criterion(logits, batch_y, teacher_logits, classroom, peers, **hp)
+        classroom = cache.get(s, idx, device, ens_weight)
+        batch_loss = criterion(logits, batch_y, teacher_logits, classroom, **hp)
         running_loss += batch_loss.item() * batch_size
         pbar.set_postfix(loss=f'{running_loss / num_total:.4f}')
         batch_loss.backward()
@@ -416,7 +415,7 @@ def train_epoch(
 
         # Second forward-backward pass
         optim.zero_grad()
-        criterion(model(batch_x), batch_y, teacher_logits, classroom, peers, **hp).backward()
+        criterion(model(batch_x), batch_y, teacher_logits, classroom, **hp).backward()
         optim.second_step()
 
         cache.update(s, idx, logits)
