@@ -267,7 +267,7 @@ def main(args: argparse.Namespace) -> None:
                 k: oc[k][stage] if ramp_from is None else ramp_from[i][k] + (oc[k][stage] - ramp_from[i][k]) * r
                 for k in ('alpha', 'beta', 'lambda_')
             }
-            hp = dict(T=oc['T'], gamma=oc['gamma'], **eff_hp[i])
+            hp = dict(T=oc['T'], T_c=oc.get('T_c', oc['T']), gamma=oc['gamma'], **eff_hp[i])
 
             loss_s = train_epoch(
                 train_dl,
