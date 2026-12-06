@@ -7,9 +7,10 @@ from torch.nn import functional as F
 def _importance_weight(
         teacher_logits: torch.Tensor,
         gamma: float=1.,
+        T: float=1.,
         eps: float=1e-8
 ):
-    p = F.softmax(teacher_logits.detach(), dim=-1)
+    p = F.softmax(teacher_logits.detach() / T, dim=-1)
     entropy = -(p * torch.log(p.clamp_min(eps))).sum(dim=-1)
     confidence = 1.0 - entropy/math.log(p.size(-1))
 
@@ -36,13 +37,15 @@ class ClassroomLoss(nn.Module):
             teacher_logits: torch.Tensor,
             classroom_probs: torch.Tensor | None = None,
             T: float=1.0,
+            T_c: float | None = None,
             alpha: float=0.0,
             beta: float=0.0,
             lambda_: float=0.0,
             gamma: float=1.0,
     ) -> torch.Tensor:
-        
-        w = _importance_weight(teacher_logits, gamma)
+
+        w = _importance_weight(teacher_logits, gamma, T)
+        T_c = T if T_c is None else T_c
         w = w * (teacher_logits.argmax(dim=-1) == target).float() # w = 0 whenever teacher disagrees with the label
 
         if self.weight is not None:
@@ -51,6 +54,7 @@ class ClassroomLoss(nn.Module):
         else:
             cw = torch.ones_like(w)
 
+        # Base CE
         ce = F.cross_entropy(
             student_logits, target,
             weight=self.weight,
@@ -59,20 +63,23 @@ class ClassroomLoss(nn.Module):
         )
         loss = ((1.0 - w).clamp_min(self.ce_floor) * ce).mean()
 
-        log_ps = F.log_softmax(student_logits / T, dim=-1)
-        
+        # Teacher KD
         if alpha > 0:
+            log_ps = F.log_softmax(student_logits / T, dim=-1)
             p_t = F.softmax(teacher_logits.detach() / T, dim=-1)
             rco = F.kl_div(log_ps, p_t, reduction='none').sum(dim=-1)
             loss = loss + (alpha * T**2 * (cw * w * rco).mean())
 
+        # Student KL
         if beta > 0 and classroom_probs is not None:
-            p_c = F.softmax(torch.log(classroom_probs.clamp_min(self.eps)) / T, dim=-1)
-            kl = F.kl_div(log_ps, p_c, reduction='none').sum(dim=-1)
+            log_ps_c = F.log_softmax(student_logits / T_c, dim=-1)
+            p_c = F.softmax(torch.log(classroom_probs.clamp_min(self.eps)) / T_c, dim=-1)
+            kl = F.kl_div(log_ps_c, p_c, reduction='none').sum(dim=-1)
             p_true = classroom_probs.gather(1, target.view(-1, 1)).squeeze(1)
             gate = (classroom_probs.argmax(dim=-1) == target).float() * p_true
-            loss = loss + (beta * T**2 * (cw * gate * kl).mean())
+            loss = loss + (beta * T_c**2 * (cw * gate * kl).mean())
 
+        # Penalty
         if lambda_ > 0 and classroom_probs is not None:
             p_i = F.softmax(student_logits, dim=-1)[:, 1]
             p_bar = classroom_probs[:, 1].detach()
