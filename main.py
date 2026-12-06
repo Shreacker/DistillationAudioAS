@@ -71,12 +71,17 @@ def main(args: argparse.Namespace) -> None:
         os.path.splitext(os.path.basename(args.config))[0],
         config['num_epochs'], config['batch_size']
     )
+
+    if args.fixed_teacher:
+        model_tag = model_tag + "_fixedT"
     if args.comment:
         model_tag = model_tag + f"_{args.comment}"
     model_tag = output_dir / model_tag
 
     # Resume training
     payload = resume_payload(config_raw, teacher_config, seed, teacher_chkps)
+    if args.fixed_teacher:
+        payload['fixed_teacher'] = True
     resume_state = None
     start_epoch = 0
     if args.resume:
@@ -163,7 +168,13 @@ def main(args: argparse.Namespace) -> None:
     threshold = config['teacher'].get('threshold', 0.8)
     t_cache_dir = teacher_cache_dir(seed, train_dl, teacher_config, teacher_chkps)
     anchor_cache = args.teacher_anchor_cache or t_cache_dir / f'anchor_n{len(val_idx)}.pth'
-    if os.path.isfile(anchor_cache):
+
+    if args.fixed_teacher:
+        current_index = len(teacher_chkps) - 1
+        teacher.load_state_dict(torch.load(teacher_chkps[current_index], map_location=device))
+        teacher.eval()
+        tqdm.write(f'Fixed teacher: {os.path.basename(teacher_chkps[current_index])} (GS disabled)')
+    elif os.path.isfile(anchor_cache):
         anchor_log_p = load_anchor_cache(anchor_cache, val_idx, teacher_chkps)
         tqdm.write(f'Loaded teacher anchor cache: {anchor_cache}')
     else:
@@ -184,6 +195,7 @@ def main(args: argparse.Namespace) -> None:
 
     STAGE_EPOCH_FRAC = [0.35, 0.70]
     RAMP_EPOCHS = 3
+    MIN_STAGE_EPOCHS = 10
     stage, stage_start, ramp_from = 0, 0, None
     eff_hp = [{k: optim_config[s][k][0] for k in ('alpha', 'beta', 'lambda_')} for s in model_config]
 
@@ -237,7 +249,8 @@ def main(args: argparse.Namespace) -> None:
 
         anchor_stage = min(n_phase - 1, current_index * n_phase // len(teacher_chkps))
         epoch_stage = min(n_phase - 1, sum(epoch >= f * config['num_epochs'] for f in STAGE_EPOCH_FRAC))
-        target_stage = max(stage, anchor_stage, epoch_stage)
+        anchor_step = stage + 1 if anchor_stage > stage and epoch - stage_start >= MIN_STAGE_EPOCHS else stage
+        target_stage = min(n_phase - 1, max(stage, anchor_step, epoch_stage))
         if target_stage != stage:
             ramp_from = [dict(h) for h in eff_hp]
             stage, stage_start = target_stage, epoch
@@ -539,5 +552,10 @@ if __name__ == '__main__':
     )
     parser.add_argument('--resume',
                         action='store_true',
-                        help='when this flag is given, resumes training from the last epoch')
+                        help='when this flag is given, resumes training from the last epoch'
+    )
+    parser.add_argument('--fixed_teacher',
+                        action='store_true',
+                        help='use the final teacher checkpoint for all epochs (GS disabled)'
+    )
     main(parser.parse_args())
