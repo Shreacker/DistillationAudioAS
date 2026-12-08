@@ -153,6 +153,7 @@ def main(args: argparse.Namespace) -> None:
         schedulers.append(sc)
 
     best_dev_eer = 100.
+    best_epoch = None
     best_eval_eer = 100.
     best_dev_tdcf = 0.05
     best_eval_tdcf = 1.
@@ -207,6 +208,7 @@ def main(args: argparse.Namespace) -> None:
         ens_weight_hist = resume_state['ens_weight_hist']
         best_ens_weight = resume_state['best_ens_weight']
         best_dev_eer = resume_state['best']['dev_eer']
+        best_epoch = resume_state['best'].get('epoch')
         best_dev_tdcf = resume_state['best']['dev_tdcf']
         best_eval_eer = resume_state['best']['eval_eer']
         best_eval_tdcf = resume_state['best']['eval_tdcf']
@@ -318,6 +320,7 @@ def main(args: argparse.Namespace) -> None:
         if best_dev_eer >= dev_eer:
             tqdm.write(f'Best model found at epoch {epoch}')
             best_dev_eer = dev_eer
+            best_epoch = epoch
             for i, s in enumerate(students):
                 torch.save(s.state_dict(),
                            model_save_path / f'student{i+1}_epoch_{epoch}_{dev_eer:03.3f}.pth')
@@ -365,7 +368,7 @@ def main(args: argparse.Namespace) -> None:
             build_train_state(
                 epoch, current_index, students, optimizers, schedulers, cache, labels_all,
                 ens_weight, ens_weight_hist, best_ens_weight,
-                dict(dev_eer=float(best_dev_eer), dev_tdcf=float(best_dev_tdcf), eval_eer=float(best_eval_eer), eval_tdcf=float(best_eval_tdcf)),
+                dict(epoch=best_epoch, dev_eer=float(best_dev_eer), dev_tdcf=float(best_dev_tdcf), eval_eer=float(best_eval_eer), eval_tdcf=float(best_eval_tdcf)),
                 train_dl,
                 no_improve=no_improve, stopped_early=stopped_early,
                 stage_state=dict(stage=stage, stage_start=stage_start, ramp_from=ramp_from, eff_hp=eff_hp)
@@ -375,6 +378,14 @@ def main(args: argparse.Namespace) -> None:
         if stopped_early:
             tqdm.write(f'Dev EER has not improved for {max_patience} epochs. Stopping early at epoch {epoch}.')
             break
+
+    if best_epoch is None:
+        best_epoch = max(int(p.name.split('_')[2]) for p in model_save_path.glob(f'student1_epoch_*_{best_dev_eer:03.3f}.pth'))
+    for i, s in enumerate(students):
+        s.load_state_dict(
+            torch.load(model_save_path / f'student{i+1}_epoch_{best_epoch}_{best_dev_eer:03.3f}.pth', map_location=device)
+        )
+    print(f'Loaded students from best epoch {best_epoch} (dev_eer: {best_dev_eer:.3f})')
 
     print('Start final evaluation')
     produce_evaluation_file(eval_dl, students, device,
