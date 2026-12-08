@@ -346,11 +346,19 @@ def main(args: argparse.Namespace) -> None:
                 if len(log_text) > 0:
                     tqdm.write(log_text)
                     f_log.write(log_text + '\n')
+                    f_log.flush()
 
         writer.add_scalar('best_dev_eer', best_dev_eer, epoch)
         writer.add_scalar('best_dev_tdcf', best_dev_tdcf, epoch)
 
-        ###
+        lr = getattr(optimizers[0], 'base_optimizer', optimizers[0]).param_groups[0]['lr']
+        dev_log_path = model_tag / 'dev_log.csv'
+        new_log = not dev_log_path.exists()
+        with open(dev_log_path, 'a') as f:
+            if new_log:
+                f.write('epoch,stage,teacher_index,lr,loss,dev_eer,dev_tdcf\n')
+            f.write(f'{epoch},{stage + 1},{current_index},{lr:.6e},{ens_loss:.6f},{dev_eer:.6f},{dev_tdcf:.6f}\n')
+
         stopped_early = max_patience is not None and no_improve >= max_patience
         save_resume_state(
             model_tag, payload,
