@@ -213,7 +213,7 @@ def main(args: argparse.Namespace) -> None:
         best_eval_eer = resume_state['best']['eval_eer']
         best_eval_tdcf = resume_state['best']['eval_tdcf']
         no_improve = resume_state.get('no_improve', 0)
-        stopped_early = resume_state.get('stopped_early', False)
+        stopped_early = max_patience is not None and no_improve >= max_patience
 
         st = resume_state.get('stage_state')
         if st is not None:
