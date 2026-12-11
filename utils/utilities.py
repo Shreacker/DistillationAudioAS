@@ -362,6 +362,21 @@ def create_optimizer(model_parameters, optim_config):
     
     return optimizer, scheduler
 
+def bad_anchors(anchor_log_p: torch.Tensor, labels: torch.Tensor, acc_tol: float=0.01):
+    pred = anchor_log_p.argmax(-1)
+    bal_acc = torch.stack([((p[labels == 1] == 1).float().mean() + (p[labels == 0] == 0).float().mean()) / 2 for p in pred])
+    nll = -anchor_log_p.gather(-1, labels.view(1, -1, 1).expand(anchor_log_p.size(0), -1, 1)).squeeze(-1).mean(-1)
+
+    bad = torch.zeros(anchor_log_p.size(0), dtype=torch.bool)
+    best_acc, best_nll = bal_acc[0], nll[0]
+    for j in range(1, anchor_log_p.size(0)):
+        if bal_acc[j] < best_acc - acc_tol and nll[j] > best_nll:
+            bad[j] = True
+        else:
+            best_acc, best_nll = max(best_acc, bal_acc[j]), min(best_nll, nll[j])
+
+    return bad
+
 def GS(
         student_log_p: torch.Tensor,
         anchor_log_p: torch.Tensor,
@@ -369,21 +384,31 @@ def GS(
         threshold: float=0.8,
         eps: float=1e-12,
         desc: str=None,
+        bad: torch.Tensor | None = None,
 ):
     kl = (anchor_log_p.exp() * (anchor_log_p - student_log_p.unsqueeze(0))).sum(-1).mean(-1)
     n_anchors = kl.size(0)
 
     current_idx = max(current_idx, 0)
-    h_i = kl[current_idx].clamp_min(eps)
+    bad = torch.zeros(n_anchors, dtype=torch.bool) if bad is None else bad
+    candidates = [current_idx] + [j for j in range(current_idx + 1, n_anchors) if not bad[j]]
+    ref = min(candidates, key=lambda j: float(kl[j]))
+    if ref != current_idx:
+        tqdm.write(desc + f'Outgrown C_{current_idx} (KL {float(kl[current_idx]):.4f}), re-anchored to C_{ref} (KL {float(kl[ref]):.4f})')
+    h_i = kl[ref].clamp_min(eps)
 
-    for j in range(current_idx + 1, n_anchors):
+    last = ref
+    for j in range(ref + 1, n_anchors):
+        if bad[j]:
+            continue
         r_ij = (kl[j] - h_i) / h_i
 
         if r_ij > threshold:
             tqdm.write(desc + f'At j={j}, r_ij={float(r_ij):.3f} > thr={threshold}')
-            return j - 1
+            return last
+        last = j
 
-    return n_anchors - 1
+    return last
 
 def resume_payload(config, teacher_config, seed, teacher_checkpoints):
     cfg = {k: v for k, v in config.items() if k not in _FP_IGNORE_TOP}

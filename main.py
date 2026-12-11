@@ -19,9 +19,10 @@ from natsort import natsorted
 from utils.loss_fn import ClassroomCache, ClassroomLoss
 from utils.ga import EnsembleWeightGA
 from utils.evaluation import calculate_tDCF_EER
-from utils.utilities import str_to_bool, set_seed, get_model, get_loader, create_optimizer, GS, collect_log_probs, cache_anchor_log_probs, teacher_cache_dir, load_anchor_cache
-from utils.utilities import epoch_seed, reseed_loader, TeacherTrainCache
+from utils.utilities import TeacherTrainCache, get_model, get_loader, create_optimizer, GS, collect_log_probs, cache_anchor_log_probs, teacher_cache_dir, load_anchor_cache, bad_anchors
+from utils.utilities import str_to_bool, set_seed, epoch_seed, reseed_loader
 from utils.utilities import resume_payload, find_resume_run, build_train_state, save_resume_state, load_resume_state, restore_train_state
+from data_utils.ASVspoof2019 import genSpoof_list
 
 warnings.filterwarnings('ignore', category=FutureWarning)
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -182,6 +183,13 @@ def main(args: argparse.Namespace) -> None:
         anchor_log_p = cache_anchor_log_probs(teacher, teacher_chkps, val_dl, anchor_cache, seed, val_idx, device)
         tqdm.write(f'Saved teacher anchor cache: {anchor_cache}')
 
+    bad = None
+    if not args.fixed_teacher:
+        d_meta_dev, _ = genSpoof_list(dev_trial_path, is_train=False, is_eval=False)
+        val_labels = torch.tensor([d_meta_dev[dev_dl.dataset.list_IDs[i]] for i in val_idx])
+        bad = bad_anchors(anchor_log_p, val_labels)
+        tqdm.write(f'Bad teacher anchors (skipped by GS): {bad.nonzero().flatten().tolist()}')
+
     criterion = ClassroomLoss(weight=torch.tensor([0.1, 0.9])).to(device)
     cache = ClassroomCache(len(students), len(train_dl.dataset), n_classes=2)
     labels_all = torch.zeros(len(train_dl.dataset), dtype=torch.int64)
@@ -232,7 +240,7 @@ def main(args: argparse.Namespace) -> None:
         tqdm.write(f'Start training epoch {epoch:03d}')
         if current_index < len(teacher_chkps) - 1:
             new_index = min(
-                GS(collect_log_probs(s, val_dl, device, desc=f'Collect student {k+1}\'s cache'), anchor_log_p, current_index, threshold, desc=f'GS Student {k+1}: ')
+                GS(collect_log_probs(s, val_dl, device, desc=f'Collect student {k+1}\'s cache'), anchor_log_p, current_index, threshold, desc=f'GS Student {k+1}: ', bad=bad)
                 for k, s in enumerate(students)
             )
             if new_index != current_index:
