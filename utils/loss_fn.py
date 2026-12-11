@@ -62,13 +62,16 @@ class ClassroomLoss(nn.Module):
             label_smoothing=self.label_smoothing
         )
         loss = ((1.0 - w).clamp_min(self.ce_floor) * ce).mean()
+        parts = [loss.detach(), loss.new_zeros(()), loss.new_zeros(()), loss.new_zeros(())]
 
         # Teacher KD
         if alpha > 0:
             log_ps = F.log_softmax(student_logits / T, dim=-1)
             p_t = F.softmax(teacher_logits.detach() / T, dim=-1)
             rco = F.kl_div(log_ps, p_t, reduction='none').sum(dim=-1)
-            loss = loss + (alpha * T**2 * (cw * w * rco).mean())
+            term = alpha * T**2 * (cw * w * rco).mean()
+            parts[1] = term.detach()
+            loss = loss + term
 
         # Student KL
         if beta > 0 and classroom_probs is not None:
@@ -77,15 +80,20 @@ class ClassroomLoss(nn.Module):
             kl = F.kl_div(log_ps_c, p_c, reduction='none').sum(dim=-1)
             p_true = classroom_probs.gather(1, target.view(-1, 1)).squeeze(1)
             gate = (classroom_probs.argmax(dim=-1) == target).float() * p_true
-            loss = loss + (beta * T_c**2 * (cw * gate * kl).mean())
+            term = beta * T_c**2 * (cw * gate * kl).mean()
+            parts[2] = term.detach()
+            loss = loss + term
 
         # Penalty
         if lambda_ > 0 and classroom_probs is not None:
             p_i = F.softmax(student_logits, dim=-1)[:, 1]
             p_bar = classroom_probs[:, 1].detach()
             ens_err = p_bar - target.float()
-            loss = loss + lambda_ * (cw * (p_i - p_bar) * ens_err).mean()
+            term = lambda_ * (cw * (p_i - p_bar) * ens_err).mean()
+            parts[3] = term.detach()
+            loss = loss + term
 
+        self.last_parts = torch.stack(parts)
         return loss
 
 class ClassroomCache:

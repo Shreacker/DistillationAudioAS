@@ -262,6 +262,7 @@ def main(args: argparse.Namespace) -> None:
         tqdm.write(f'Stage {stage + 1} (anchor-based: {anchor_stage + 1}, epoch-based: {epoch_stage + 1}) | ramp {r:.2f}')
         writer.add_scalar('stage', stage + 1, epoch)
         epoch_losses = []
+        epoch_parts = []
 
         for i, (s, m) in enumerate(tqdm(zip(model_config.keys(), students), total=len(students), desc='Students', leave=False, position=1)):
             oc = optim_config[s]
@@ -271,7 +272,7 @@ def main(args: argparse.Namespace) -> None:
             }
             hp = dict(T=oc['T'], T_c=oc.get('T_c', oc['T']), gamma=oc['gamma'], **eff_hp[i])
 
-            loss_s = train_epoch(
+            loss_s, parts_s = train_epoch(
                 train_dl,
                 m, i,
                 teacher,
@@ -289,6 +290,7 @@ def main(args: argparse.Namespace) -> None:
                 record=(i == 0)
             )
             epoch_losses.append(loss_s) # (5,)
+            epoch_parts.append(parts_s)
 
         ga = EnsembleWeightGA(n_models=len(students))
         seen = cache.probs.sum(-1).gt(0).all(0)
@@ -307,6 +309,10 @@ def main(args: argparse.Namespace) -> None:
         tqdm.write(f'ens_Loss: {ens_loss:.4f} | dev_eer: {dev_eer:3f} | dev_tdcf: {dev_tdcf:.5f} | ens_weights: {np.round(ens_weight, 2)}')
         writer.add_scalars('loss/students', {s: l for s, l in zip(model_config.keys(), epoch_losses)}, epoch)
         writer.add_scalar('loss/mean', ens_loss, epoch)
+
+        ce_l, kd_l, class_l, ec_l = np.mean(epoch_parts, axis=0)
+        writer.add_scalars('loss/components', dict(ce=ce_l, kd=kd_l, classroom=class_l, ec=ec_l), epoch)
+        tqdm.write(f'loss parts | ce: {ce_l:.4f} | kd: {kd_l:.4f} | classroom: {class_l:.4f} | ec: {ec_l:.4f}')
         writer.add_scalar('dev_eer', dev_eer, epoch)
         writer.add_scalar('dev_tdcf', dev_tdcf, epoch)
 
@@ -356,11 +362,16 @@ def main(args: argparse.Namespace) -> None:
 
         lr = getattr(optimizers[0], 'base_optimizer', optimizers[0]).param_groups[0]['lr']
         dev_log_path = model_tag / 'dev_log.csv'
-        new_log = not dev_log_path.exists()
+        header = 'epoch,stage,teacher_index,lr,loss,dev_eer,dev_tdcf,ce,kd,classroom,ec\n'
+        if dev_log_path.exists():
+            lines = dev_log_path.read_text().splitlines(keepends=True)
+            if lines and lines[0] != header:
+                dev_log_path.write_text(header + ''.join(lines[1:]))
+        else:
+            dev_log_path.write_text(header)
         with open(dev_log_path, 'a') as f:
-            if new_log:
-                f.write('epoch,stage,teacher_index,lr,loss,dev_eer,dev_tdcf\n')
-            f.write(f'{epoch},{stage + 1},{current_index},{lr:.6e},{ens_loss:.6f},{dev_eer:.6f},{dev_tdcf:.6f}\n')
+            f.write(f'{epoch},{stage + 1},{current_index},{lr:.6e},{ens_loss:.6f},{dev_eer:.6f},{dev_tdcf:.6f},'
+                    f'{ce_l:.6f},{kd_l:.6f},{class_l:.6f},{ec_l:.6f}\n')
 
         stopped_early = max_patience is not None and no_improve >= max_patience
         save_resume_state(
@@ -420,6 +431,7 @@ def train_epoch(
         record: bool=False,
 ):
     running_loss = 0
+    running_parts = 0
     num_total = 0.0
     ii = 0
     model.train()
@@ -457,6 +469,7 @@ def train_epoch(
         classroom = cache.get(s, idx, device, ens_weight)
         batch_loss = criterion(logits, batch_y, teacher_logits, classroom, **hp)
         running_loss += batch_loss.item() * batch_size
+        running_parts = running_parts + criterion.last_parts * batch_size
         pbar.set_postfix(loss=f'{running_loss / num_total:.4f}')
         batch_loss.backward()
         optim.first_step()
@@ -482,7 +495,7 @@ def train_epoch(
     if record:
         t_cache.finish(ii)
 
-    return running_loss
+    return running_loss, (running_parts / num_total).cpu().numpy()
 
 def produce_evaluation_file(
         dl: DataLoader,
