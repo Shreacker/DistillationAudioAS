@@ -3,6 +3,7 @@ import random
 import sys
 import json
 import hashlib
+import functools
 import dataclasses
 from datetime import datetime
 from pathlib import Path
@@ -42,7 +43,6 @@ def js_div(log_p, log_q):
     
     return 0.5 * kl_div(log_p, log_m) + 0.5 * kl_div(log_q, log_m)
 
-###
 @torch.no_grad()
 def collect_log_probs(model, dl, device='cpu', desc=None):
     mode = model.training
@@ -57,6 +57,19 @@ def collect_log_probs(model, dl, device='cpu', desc=None):
     return torch.cat(out)
 
 ###
+@functools.lru_cache(maxsize=None)
+def _teacher_content_hash(teacher_checkpoints):
+    h = hashlib.sha1()
+    for c in teacher_checkpoints:
+        h.update(os.path.basename(c).encode())
+        with open(c, 'rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                h.update(chunk)
+    return h.hexdigest()
+
+def teacher_content_hash(teacher_checkpoints):
+    return _teacher_content_hash(tuple(str(c) for c in teacher_checkpoints))
+
 def teacher_cache_dir(seed, train_dl, teacher_config, teacher_checkpoints, root='./models/checkpoints'):
     ds = train_dl.dataset
     rb = ds.rawboost_config
@@ -72,7 +85,8 @@ def teacher_cache_dir(seed, train_dl, teacher_config, teacher_checkpoints, root=
         'rawboost_proba': ds.rawboost_proba,
         'rawboost_config': {f.name: getattr(rb, f.name) for f in dataclasses.fields(rb)},
         'teacher_model_config': teacher_config['model_config'],
-        'teacher_chkps': [os.path.basename(c) for c in teacher_checkpoints]
+        'teacher_chkps': [os.path.basename(c) for c in teacher_checkpoints],
+        'teacher_content': teacher_content_hash(teacher_checkpoints)
     }
     h = hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest()[:8]
     d = Path(root) / f'teacher_cache_seed{seed}_bs{train_dl.batch_size}_A{len(teacher_checkpoints)}_{h}'
@@ -85,7 +99,6 @@ def teacher_cache_dir(seed, train_dl, teacher_config, teacher_checkpoints, root=
 
     return d
 
-###
 def cache_anchor_log_probs(teacher_model, teacher_checkpoints, dl, save_path, seed, val_idx, device='cpu'):
     res = []
     for k, c in enumerate(tqdm(teacher_checkpoints, desc='Caching teacher anchors', leave=False)):
@@ -98,30 +111,28 @@ def cache_anchor_log_probs(teacher_model, teacher_checkpoints, dl, save_path, se
         'log_p': log_p,
         'seed': seed,
         'val_idx': list(val_idx),
-        'chkps': [os.path.basename(c) for c in teacher_checkpoints]
+        'chkps': [os.path.basename(c) for c in teacher_checkpoints],
+        'content': teacher_content_hash(teacher_checkpoints)
     }, save_path)
 
     return log_p
 
-###
 def load_anchor_cache(path, val_idx, teacher_checkpoints):
     d = torch.load(path, map_location='cpu')
     assert d['val_idx'] == list(val_idx), f'Anchor cache {path} was built on a different validation subset (seed {d["seed"]}).'
     assert d['chkps'] == [os.path.basename(c) for c in teacher_checkpoints], f'Anchor cache {path} was built on different teacher checkpoints.'
+    assert d.get('content') == teacher_content_hash(teacher_checkpoints), f'Anchor cache {path} was built on different teacher checkpoint contents (or predates content hashing).'
 
     return d['log_p']
 
-###
 def epoch_seed(seed, epoch):
     return int(np.random.SeedSequence([seed, epoch]).generate_state(1)[0])
 
-###
 def reseed_loader(dl, seed):
     random.seed(seed)
     np.random.seed(seed)
     dl.generator.manual_seed(seed)
 
-###
 class TeacherTrainCache:
     def __init__(self, path, anchor_name, e_seed):
         self.path = Path(path)
@@ -351,7 +362,6 @@ def create_optimizer(model_parameters, optim_config):
     
     return optimizer, scheduler
 
-###
 def GS(
         student_log_p: torch.Tensor,
         anchor_log_p: torch.Tensor,
@@ -385,7 +395,8 @@ def resume_payload(config, teacher_config, seed, teacher_checkpoints):
         'config': cfg,
         'teacher_config': teacher_config,
         'seed': seed,
-        'teacher_chkps': [os.path.basename(c) for c in teacher_checkpoints]
+        'teacher_chkps': [os.path.basename(c) for c in teacher_checkpoints],
+        'teacher_content': teacher_content_hash(teacher_checkpoints)
     }
 
 def config_fingerprint(payload):
