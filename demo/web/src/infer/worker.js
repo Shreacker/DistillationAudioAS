@@ -1,7 +1,8 @@
 // ###
 let ort = null;
 let manifest = null;
-let backend = 'wasm';
+// ###
+const backend = 'wasm';
 let queue = Promise.resolve();
 const sessions = new Map();
 const BASE = new URL(import.meta.env.BASE_URL, self.location.origin);
@@ -11,17 +12,9 @@ function hex(buf) {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function pickBackend(requested) {
-  if (requested === 'webgpu' && self.navigator.gpu) {
-    try {
-      if (await self.navigator.gpu.requestAdapter()) return 'webgpu';
-    } catch {}
-  }
-  return 'wasm';
-}
-
-async function loadOrt(kind) {
-  ort = kind === 'webgpu' ? await import('onnxruntime-web') : await import('onnxruntime-web/wasm');
+// ###
+async function loadOrt() {
+  ort = await import('onnxruntime-web/wasm');
   ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, (self.navigator.hardwareConcurrency || 2) - 1)) : 1;
   ort.env.wasm.proxy = false;
 }
@@ -65,7 +58,8 @@ async function getSession(id) {
   const t0 = performance.now();
   const bytes = await loadBytes(entry);
   const session = await ort.InferenceSession.create(bytes, {
-    executionProviders: backend === 'webgpu' ? ['webgpu', 'wasm'] : ['wasm'],
+    // ###
+    executionProviders: ['wasm'],
     graphOptimizationLevel: 'all',
   });
   const loadMs = performance.now() - t0;
@@ -77,9 +71,9 @@ async function getSession(id) {
 }
 
 const handlers = {
-  async init({ backend: requested, modelId }) {
-    backend = await pickBackend(requested);
-    await loadOrt(backend);
+  // ###
+  async init({ modelId }) {
+    await loadOrt();
     manifest = await loadManifest();
     const id = manifest.models.some((m) => m.id === modelId) ? modelId : manifest.default;
     const rec = await getSession(id);

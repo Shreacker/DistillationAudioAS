@@ -39,18 +39,13 @@ export default defineConfig({
       workbox: {
         // ###
         globPatterns: ['**/*.{js,css,html,png,svg,webmanifest,json,onnx,wasm,woff2}'],
-        globIgnores: ['**/*jsep*', '**/*asyncify*', '**/*jspi*', '**/eruda-*', '**/ort.bundle.min-*'],
+        // ###
+        globIgnores: ['**/eruda-*'],
+        // ###
         maximumFileSizeToCacheInBytes: 40 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         navigateFallback: 'index.html',
         navigateFallbackDenylist: [/^\/models\//, /^\/debug\//],
-        runtimeCaching: [
-          {
-            urlPattern: ({ url }) => /(jsep|asyncify|jspi).*\.(wasm|mjs)$/.test(url.pathname),
-            handler: 'CacheFirst',
-            options: { cacheName: 'ort-webgpu', expiration: { maxEntries: 4 } },
-          },
-        ],
       },
     }),
   ],

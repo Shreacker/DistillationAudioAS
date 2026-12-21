@@ -93,18 +93,17 @@ export function createSettingsView() {
   function renderModel() {
     const i = inference.info || {};
     const models = (inference.manifest && inference.manifest.models) || [];
-    const backend = field('Runs on', select([['wasm', 'CPU'], ['webgpu', 'GPU (29 MB download)']], settings().backend, (v) => {
-      updateSettings({ backend: v });
-      inference.start({ backend: v, modelId: settings().modelId }).catch(() => {});
-    }));
-    if (i.status === 'loading') modelSlot.replaceChildren(h('div', { class: 'stack', 'aria-label': 'Loading' }, h('span', { class: 'skeleton control' }), h('span', { class: 'skeleton control' })));
-    else if (!models.length) modelSlot.replaceChildren(h('div', { class: 'stack' }, h('p', {}, i.error || 'No model.'), backend));
+    // ###
+    if (i.status === 'loading') modelSlot.replaceChildren(h('div', { class: 'stack', 'aria-label': 'Loading' }, h('span', { class: 'skeleton control' })));
+    // ###
+    else if (!models.length) modelSlot.replaceChildren(h('p', {}, i.error || 'No model.'));
     else {
       modelSlot.replaceChildren(h('div', { class: 'stack' },
         field('Model', select(models.map((m) => [m.id, `${m.id}${Number.isFinite(m.eval_eer) ? ` · ${m.eval_eer.toFixed(1)}% EER` : ''}`]), i.modelId, async (v) => {
           updateSettings({ modelId: v });
           await inference.select(v).catch(() => {});
-        })), backend));
+        // ###
+        }))));
     }
   }
 
