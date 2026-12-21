@@ -135,6 +135,15 @@ def reseed_loader(dl, seed):
 
 class TeacherTrainCache:
     def __init__(self, path, anchor_name, e_seed):
+        '''
+        path:        file of this epoch's cache (train_ep{epoch}_C{index}.pth), loaded if it already exists
+        anchor_name: file name of the teacher checkpoint (e.g. 99.pth); a cache from another checkpoint is ignored
+        e_seed:      seed of this epoch; a cache from another seed is ignored because its batches would differ
+        
+        Holds the teacher logits of one epoch, batch by batch: the first student records them, the others reuse them.
+        This avoids teacher being loaded and run every student every epoch.
+        At each epoch, because of Data Augmentation and BatchResampler, input data might be different. Therefore, at each epoch, teacher must be cached with its seed to save the correct state.    
+        '''
         self.path = Path(path)
         self.anchor_name = anchor_name
         self.e_seed = e_seed
@@ -185,6 +194,42 @@ class TeacherTrainCache:
             }, tmp)
             os.replace(tmp, self.path)
             self.dirty = False
+
+class ClassroomCache:
+    def __init__(self, n_students: int, n_samples: int, n_classes: int=2):
+        '''
+        n_students: number of students in the ensemble
+        n_samples:  number of training samples; a sample's dataset index is its position in the cache
+        n_classes:  number of output classes (2: spoof = 0, bonafide = 1)
+        
+        Stores each student's latest probabilities for every training sample (on CPU).
+        get() returns the weighted average of the other students, used as the classroom target in the loss.
+        '''
+        self.n = n_students
+        self.probs = torch.zeros(n_students, n_samples, n_classes)
+        self.filled = [False] * n_students
+
+    @torch.no_grad()
+    def update(self, s: int, idx: torch.Tensor, student_logits: torch.Tensor):
+        self.probs[s, idx.cpu()] = F.softmax(student_logits.detach(), dim=-1).cpu()
+
+    def mark_filled(self, s: int):
+        self.filled[s] = True
+
+    def get(self, s: int, idx: torch.Tensor, device, ens_weight=None):
+        others = [j for j in range(self.n) if j != s and self.filled[j]]
+        if not others:
+            return None
+
+        if ens_weight is None:
+            w = torch.ones(len(others))
+        else:
+            w = torch.as_tensor([ens_weight[j] for j in others], dtype=torch.float32)
+
+        w = w / w.sum()
+        classroom = torch.tensordot(w, self.probs[others][:, idx.cpu()], dims=1)
+
+        return classroom.to(device)
 
 def seed_worker(worker_id):
     worker_seed = torch.initial_seed() % 2**32

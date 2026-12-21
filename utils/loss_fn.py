@@ -95,31 +95,3 @@ class ClassroomLoss(nn.Module):
 
         self.last_parts = torch.stack(parts)
         return loss
-
-class ClassroomCache:
-    def __init__(self, n_students: int, n_samples: int, n_classes: int=2):
-        self.n = n_students
-        self.probs = torch.zeros(n_students, n_samples, n_classes)
-        self.filled = [False] * n_students
-
-    @torch.no_grad()
-    def update(self, s: int, idx: torch.Tensor, student_logits: torch.Tensor):
-        self.probs[s, idx.cpu()] = F.softmax(student_logits.detach(), dim=-1).cpu()
-
-    def mark_filled(self, s: int):
-        self.filled[s] = True
-
-    def get(self, s: int, idx: torch.Tensor, device, ens_weight=None):
-        others = [j for j in range(self.n) if j != s and self.filled[j]]
-        if not others:
-            return None
-
-        if ens_weight is None:
-            w = torch.ones(len(others))
-        else:
-            w = torch.as_tensor([ens_weight[j] for j in others], dtype=torch.float32)
-
-        w = w / w.sum()
-        classroom = torch.tensordot(w, self.probs[others][:, idx.cpu()], dims=1)
-
-        return classroom.to(device)

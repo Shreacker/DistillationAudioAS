@@ -16,10 +16,10 @@ from pathlib import Path
 from shutil import copy
 from natsort import natsorted
 
-from utils.loss_fn import ClassroomCache, ClassroomLoss
+from utils.loss_fn import ClassroomLoss
 from utils.ga import EnsembleWeightGA
 from utils.evaluation import calculate_tDCF_EER
-from utils.utilities import TeacherTrainCache, get_model, get_loader, create_optimizer, GS, collect_log_probs, cache_anchor_log_probs, teacher_cache_dir, load_anchor_cache, bad_anchors
+from utils.utilities import TeacherTrainCache, ClassroomCache, get_model, get_loader, create_optimizer, GS, collect_log_probs, cache_anchor_log_probs, teacher_cache_dir, load_anchor_cache, bad_anchors
 from utils.utilities import str_to_bool, set_seed, epoch_seed, reseed_loader
 from utils.utilities import resume_payload, find_resume_run, build_train_state, save_resume_state, load_resume_state, restore_train_state
 from data_utils.ASVspoof2019 import genSpoof_list
@@ -51,6 +51,7 @@ def main(args: argparse.Namespace) -> None:
     seed = args.seed
     set_seed(args.seed)
 
+    # Initialize paths
     output_dir = Path(args.output_dir)
     database_path = Path(config['database_path'])
     teacher_chkps_path = Path(config['teacher']['checkpoints_path'])
@@ -164,6 +165,7 @@ def main(args: argparse.Namespace) -> None:
     metric_path = model_tag / 'metrics'
     os.makedirs(metric_path, exist_ok=True)
 
+    # Validation set (different from Dev set) -> Used for RCO a.k.a. Greedy Search
     val_idx = torch.randperm(len(dev_dl.dataset), generator=torch.Generator().manual_seed(args.seed))[:1000].tolist()
     val_dl = DataLoader(Subset(dev_dl.dataset, val_idx), batch_size=dev_dl.batch_size, shuffle=False)
     current_index = -1
@@ -171,6 +173,7 @@ def main(args: argparse.Namespace) -> None:
     t_cache_dir = teacher_cache_dir(seed, train_dl, teacher_config, teacher_chkps)
     anchor_cache = args.teacher_anchor_cache or t_cache_dir / f'anchor_n{len(val_idx)}.pth'
 
+    # Choosing FixedT or RCO setting
     if args.fixed_teacher:
         current_index = len(teacher_chkps) - 1
         teacher.load_state_dict(torch.load(teacher_chkps[current_index], map_location=device))
@@ -183,6 +186,7 @@ def main(args: argparse.Namespace) -> None:
         anchor_log_p = cache_anchor_log_probs(teacher, teacher_chkps, val_dl, anchor_cache, seed, val_idx, device)
         tqdm.write(f'Saved teacher anchor cache: {anchor_cache}')
 
+    # Skip bad anchors to avoid getting stuck
     bad = None
     if not args.fixed_teacher:
         d_meta_dev, _ = genSpoof_list(dev_trial_path, is_train=False, is_eval=False)
@@ -238,6 +242,7 @@ def main(args: argparse.Namespace) -> None:
     for epoch in tqdm(range(start_epoch, config['num_epochs']), desc='Epoch', leave=True, position=0,
                       initial=start_epoch, total=config['num_epochs']):
         tqdm.write(f'Start training epoch {epoch:03d}')
+        # RCO algorithm
         if current_index < len(teacher_chkps) - 1:
             new_index = min(
                 GS(collect_log_probs(s, val_dl, device, desc=f'Collect student {k+1}\'s cache'), anchor_log_p, current_index, threshold, desc=f'GS Student {k+1}: ', bad=bad)
@@ -300,6 +305,7 @@ def main(args: argparse.Namespace) -> None:
             epoch_losses.append(loss_s) # (5,)
             epoch_parts.append(parts_s)
 
+        # Genetic Algorithm to find best ensemble weight combination
         ga = EnsembleWeightGA(n_models=len(students))
         seen = cache.probs.sum(-1).gt(0).all(0)
         ens_weight = ga.evolve(cache.probs[:, seen].numpy(), labels_all[seen].numpy(), generations=50, patience=8)
@@ -341,6 +347,7 @@ def main(args: argparse.Namespace) -> None:
             best_ens_weight = ens_weight
             torch.save(best_ens_weight, ens_weight_save_path / 'best_ens_weight.pt')
 
+            # Re-evaluate the epoch with new best results
             if str_to_bool(config['eval_all_best']):
                 produce_evaluation_file(eval_dl, students, device,
                                         ens_weight, eval_score_path, eval_trial_path)
@@ -404,8 +411,9 @@ def main(args: argparse.Namespace) -> None:
         s.load_state_dict(
             torch.load(model_save_path / f'student{i+1}_epoch_{best_epoch}_{best_dev_eer:03.3f}.pth', map_location=device)
         )
-    print(f'Loaded students from best epoch {best_epoch} (dev_eer: {best_dev_eer:.3f})')
 
+    # Final evaluation of best epoch with best checkpoints loaded
+    print(f'Loaded students from best epoch {best_epoch} (dev_eer: {best_dev_eer:.3f})')
     print('Start final evaluation')
     produce_evaluation_file(eval_dl, students, device,
                             best_ens_weight, eval_score_path, eval_trial_path)
