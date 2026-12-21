@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dev-dist/
+.wrangler/
+.dev.vars
+.env.local
+###
+/*.m4a
+/*.wav
+/*.mp3
+README.md

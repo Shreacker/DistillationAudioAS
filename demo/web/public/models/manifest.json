@@ -1,0 +1,170 @@
+{
+  "default": "aas-ensemble-v3",
+  "sample_rate": 16000,
+  "window": 64600,
+  "hop": 32000,
+  "input_level_db": -18.5,
+  "checkpoints": [
+    "results/LA_Student-L_ep100_bs16_fixedT/weights",
+    "student{i}_epoch_34_0.197.pth"
+  ],
+  "label_index_bonafide": 1,
+  "trained_on": "ASVspoof2019 LA",
+  "models": [
+    {
+      "id": "aas-ensemble-v3",
+      "onnx": "aas-ensemble-v3.onnx",
+      "sha256": "07ef5257d68fe7e611f2b9995b862741061a124cbf641739f73477f4d34edd7e",
+      "size_bytes": 1622242,
+      "students": [
+        "student1",
+        "student2",
+        "student3",
+        "student4",
+        "student5"
+      ],
+      "ens_weight": [
+        0.5249683260917664,
+        0.1524668037891388,
+        0.0,
+        0.0034474851563572884,
+        0.31911739706993103
+      ],
+      "calibration": {
+        "clean": {
+          "a": 0.616811121454666,
+          "b": -1.2521483984017712,
+          "clip": 14
+        },
+        "mic": {
+          "a": 0.5920135220578948,
+          "b": 1.6399290468747951,
+          "clip": 4
+        }
+      },
+      "eval_eer": 1.05,
+      "calibrated_on": "eval (750 files, clean + 2 simulated mic versions)",
+      "mic_eer": 29.0
+    },
+    {
+      "id": "aas-student1-v3",
+      "onnx": "aas-student1-v3.onnx",
+      "sha256": "435600ac1005cf71bdcef69a2114b11de0d45312b474d6d9ab674b9f0a7bcfcf",
+      "size_bytes": 501960,
+      "students": [
+        "student1"
+      ],
+      "calibration": {
+        "clean": {
+          "a": 0.5168365517364444,
+          "b": -1.5021688573266245,
+          "clip": 14
+        },
+        "mic": {
+          "a": 0.3086110018488959,
+          "b": 1.8121190961807183,
+          "clip": 10
+        }
+      },
+      "eval_eer": 2.0,
+      "calibrated_on": "eval (750 files, clean + 2 simulated mic versions)",
+      "mic_eer": 23.5
+    },
+    {
+      "id": "aas-student2-v3",
+      "onnx": "aas-student2-v3.onnx",
+      "sha256": "ba3e646744ea20c808f8978be20342a63792e0c2a5c09babd994636f4eab848b",
+      "size_bytes": 354982,
+      "students": [
+        "student2"
+      ],
+      "calibration": {
+        "clean": {
+          "a": 0.5607417445196385,
+          "b": -1.2381755150228255,
+          "clip": 14
+        },
+        "mic": {
+          "a": 0.1933118975952643,
+          "b": 1.041619467851337,
+          "clip": 8
+        }
+      },
+      "eval_eer": 1.45,
+      "calibrated_on": "eval (750 files, clean + 2 simulated mic versions)",
+      "mic_eer": 36.82
+    },
+    {
+      "id": "aas-student3-v3",
+      "onnx": "aas-student3-v3.onnx",
+      "sha256": "c430fd298c8d4110b91365b3c1eb0f5858a310742504585b2f84c58bc7d0e039",
+      "size_bytes": 262674,
+      "students": [
+        "student3"
+      ],
+      "calibration": {
+        "clean": {
+          "a": 0.5525157672247869,
+          "b": -0.3210152535063299,
+          "clip": 14
+        },
+        "mic": {
+          "a": 0.14210057249886282,
+          "b": 0.7548190813655016,
+          "clip": 8
+        }
+      },
+      "eval_eer": 1.4,
+      "calibrated_on": "eval (750 files, clean + 2 simulated mic versions)",
+      "mic_eer": 40.3
+    },
+    {
+      "id": "aas-student4-v3",
+      "onnx": "aas-student4-v3.onnx",
+      "sha256": "981a0364666a0414bc8fedf13c52c743f93570cfaf08b88857fe6b7f531ad904",
+      "size_bytes": 227712,
+      "students": [
+        "student4"
+      ],
+      "calibration": {
+        "clean": {
+          "a": 0.5322513707206229,
+          "b": -2.5590546113132167,
+          "clip": 14
+        },
+        "mic": {
+          "a": 0.22849068898182787,
+          "b": 1.2754583587654948,
+          "clip": 10
+        }
+      },
+      "eval_eer": 3.2,
+      "calibrated_on": "eval (750 files, clean + 2 simulated mic versions)",
+      "mic_eer": 28.73
+    },
+    {
+      "id": "aas-student5-v3",
+      "onnx": "aas-student5-v3.onnx",
+      "sha256": "7375b0ea67087b4a4ddfe2eba3f3b56facc78be8fe5c6ee7658ff62c34f2fa69",
+      "size_bytes": 346816,
+      "students": [
+        "student5"
+      ],
+      "calibration": {
+        "clean": {
+          "a": 0.5340485315238621,
+          "b": -1.155492396585587,
+          "clip": 14
+        },
+        "mic": {
+          "a": 0.26324720890694825,
+          "b": 0.7484996912864262,
+          "clip": 4
+        }
+      },
+      "eval_eer": 1.25,
+      "calibrated_on": "eval (750 files, clean + 2 simulated mic versions)",
+      "mic_eer": 42.4
+    }
+  ]
+}

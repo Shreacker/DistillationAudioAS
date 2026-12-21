@@ -1,0 +1,15 @@
+###
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  X-Content-Type-Options: nosniff
+  Permissions-Policy: microphone=(self)
+
+/models/*
+  Cache-Control: no-cache
+
+/debug/*
+  Cache-Control: no-cache
+
+/sw.js
+  Cache-Control: no-cache
