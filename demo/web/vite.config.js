@@ -21,8 +21,9 @@ export default defineConfig({
       injectRegister: false,
       includeAssets: ['icons/*.png', 'icons/*.svg'],
       manifest: {
-        name: 'Voice Check',
-        short_name: 'Voice Check',
+        // ###
+        name: 'Who Is Helloing?',
+        short_name: 'Who Is Helloing?',
         description: 'On-device check of whether a voice is real or synthetic.',
         start_url: './',
         scope: './',

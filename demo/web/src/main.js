@@ -44,7 +44,8 @@ const titles = { listen: 'Listen', call: 'Call', history: 'History', settings: '
 
 const nav = h('nav', { class: 'nav', 'aria-label': 'Main' }, ...Object.keys(views).map((k) => h('a', { href: `#${k}`, 'data-view': k }, icon(k), titles[k])));
 document.getElementById('app').replaceChildren(
-  h('a', { class: 'brand', href: '#listen' }, 'Voice Check'),
+  // ###
+  h('a', { class: 'brand', href: '#listen' }, 'Who Is Helloing?'),
   nav,
   // ###
   themeToggle,
